@@ -24,6 +24,11 @@ namespace memlib
 
     std::optional<region_info> query(void* p) noexcept;
 
+    // Every mapped region of the process, sorted by address. One call is much cheaper than
+    // many query() calls when a caller checks a lot of addresses (on Linux each query() reads
+    // /proc/self/maps). The list is a snapshot: regions mapped or freed later are not in it.
+    std::vector<region_info> query_regions() noexcept;
+
     bool  protect(void* p, size_t size, prot new_prot, prot* old_prot_out = nullptr) noexcept;
     void* alloc(size_t size, prot p = prot::r | prot::w) noexcept;
     bool  free(void* p) noexcept;

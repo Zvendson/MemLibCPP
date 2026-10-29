@@ -5,6 +5,7 @@
 #include <memlib/inline_hook.hpp>
 #include <memlib/memory.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -241,6 +242,26 @@ namespace
         EXPECT_EQ(second[size - 1], 0x42);
         EXPECT_TRUE(memlib::free(second));
         EXPECT_FALSE(memlib::free(second));
+    }
+
+    TEST(MemLibMemory, QueryRegionsListsAnAllocationWithItsProtection)
+    {
+        constexpr std::size_t size = 4096;
+        auto* memory = static_cast<std::uint8_t*>(memlib::alloc(size, memlib::prot::r | memlib::prot::w));
+        ASSERT_NE(memory, nullptr);
+
+        const auto regions = memlib::query_regions();
+        const auto address = reinterpret_cast<uintptr_t>(memory);
+        const auto found = std::find_if(regions.begin(), regions.end(), [address](const memlib::region_info& region) {
+            return region.start <= address && address + size <= region.end;
+        });
+        ASSERT_NE(found, regions.end());
+        EXPECT_TRUE(memlib::prot_has(found->protection, memlib::prot::r));
+        EXPECT_TRUE(memlib::prot_has(found->protection, memlib::prot::w));
+        EXPECT_TRUE(std::is_sorted(regions.begin(), regions.end(), [](const memlib::region_info& left, const memlib::region_info& right) {
+            return left.start < right.start;
+        }));
+        EXPECT_TRUE(memlib::free(memory));
     }
 
     TEST(MemLibCApi, TruncatesFindResultsWithoutWritingPastCapacity)

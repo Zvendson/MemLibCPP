@@ -318,6 +318,41 @@ namespace memlib
 
 
 
+    std::vector<region_info> query_regions() noexcept
+    {
+        std::vector<region_info> regions{};
+
+        FILE* f = std::fopen("/proc/self/maps", "r");
+        if (!f)
+            return regions;
+
+        try
+        {
+            char line[4096]{};
+            while (std::fgets(line, sizeof(line), f))
+            {
+                region_info r{};
+                char perm[5]{};
+                std::string mapped{};
+                if (!parse_maps_line(line, r.start, r.end, perm, mapped))
+                    continue;
+
+                r.protection  = perms_to_prot(perm);
+                r.mapped_path = mapped;
+                regions.push_back(std::move(r));
+            }
+        }
+        catch (const std::exception&)
+        {
+            regions.clear();
+        }
+
+        std::fclose(f);
+        return regions;
+    }
+
+
+
     bool protect(void* p, size_t size, prot new_prot, prot* old_prot_out) noexcept
     {
         if (size == 0)

@@ -4,6 +4,7 @@
 #if MEMLIB_IS_WINDOWS
 
 #include <array>
+#include <exception>
 
 namespace memlib
 {
@@ -267,6 +268,44 @@ namespace memlib
         }
 
         return r;
+    }
+
+
+
+    std::vector<region_info> query_regions() noexcept
+    {
+        std::vector<region_info> regions{};
+
+        try
+        {
+            uintptr_t                address = 0;
+            MEMORY_BASIC_INFORMATION mbi{};
+            while (::VirtualQuery(reinterpret_cast<void*>(address), &mbi, sizeof(mbi)) != 0)
+            {
+                const uintptr_t start = reinterpret_cast<uintptr_t>(mbi.BaseAddress);
+                const uintptr_t end   = start + mbi.RegionSize;
+                if (end <= address)
+                    break;
+
+                if (mbi.State == MEM_COMMIT)
+                {
+                    region_info r{};
+                    r.start = start;
+                    r.end   = end;
+                    // A guard page raises an exception on its first touch, so it does not count as readable.
+                    r.protection = (mbi.Protect & PAGE_GUARD) ? prot::none : win_to_prot(mbi.Protect);
+                    regions.push_back(std::move(r));
+                }
+
+                address = end;
+            }
+        }
+        catch (const std::exception&)
+        {
+            regions.clear();
+        }
+
+        return regions;
     }
 
 
