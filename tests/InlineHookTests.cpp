@@ -28,9 +28,18 @@ namespace
 
         void TearDown() override
         {
-            if (hook) EXPECT_EQ(memlib_inline_hook_reset(hook), MEMLIB_HOOK_OK);
-            if (mid_hook) EXPECT_EQ(memlib_mid_hook_reset(mid_hook), MEMLIB_HOOK_OK);
-            if (memory) EXPECT_TRUE(memlib::free(memory));
+            if (hook)
+            {
+                EXPECT_EQ(memlib_inline_hook_reset(hook), MEMLIB_HOOK_OK);
+            }
+            if (mid_hook)
+            {
+                EXPECT_EQ(memlib_mid_hook_reset(mid_hook), MEMLIB_HOOK_OK);
+            }
+            if (memory)
+            {
+                EXPECT_TRUE(memlib::free(memory));
+            }
         }
 
         void write_code(std::initializer_list<std::uint8_t> bytes, std::size_t offset = 0)
@@ -214,6 +223,24 @@ namespace
         EXPECT_EQ(memlib_write(memory, &value, sizeof(value)), 0);
         EXPECT_EQ(memlib_protect(memory, 64, read_write, nullptr), 1);
         EXPECT_EQ(memlib_free(memory), 1);
+    }
+
+    // On Linux the kernel merges neighbouring allocations with the same protection into one
+    // region; free() used that merged region's size and unmapped the neighbour as well.
+    TEST(MemLibMemory, FreeReleasesOnlyItsOwnAllocation)
+    {
+        constexpr std::size_t size = 4096;
+        auto* first = static_cast<std::uint8_t*>(memlib::alloc(size, memlib::prot::r | memlib::prot::w));
+        auto* second = static_cast<std::uint8_t*>(memlib::alloc(size, memlib::prot::r | memlib::prot::w));
+        ASSERT_NE(first, nullptr);
+        ASSERT_NE(second, nullptr);
+
+        EXPECT_TRUE(memlib::free(first));
+        EXPECT_TRUE(memlib::is_readable(second, size));
+        second[size - 1] = 0x42;
+        EXPECT_EQ(second[size - 1], 0x42);
+        EXPECT_TRUE(memlib::free(second));
+        EXPECT_FALSE(memlib::free(second));
     }
 
     TEST(MemLibCApi, TruncatesFindResultsWithoutWritingPastCapacity)

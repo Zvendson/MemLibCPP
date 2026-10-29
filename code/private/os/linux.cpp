@@ -11,7 +11,10 @@
 #include <cstdio>
 #include <cstring>
 #include <cerrno>
+#include <exception>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <string_view>
 #include <optional>
 #include <utility>
@@ -40,6 +43,13 @@ namespace
         if (perm[2] == 'x') p = p | prot::x;
         return p;
     }
+
+
+
+    // The kernel merges neighbouring mappings with the same protection, so /proc/self/maps
+    // cannot tell where one allocation ends. alloc() records each size here for free().
+    std::mutex                            g_allocation_mutex;
+    std::unordered_map<uintptr_t, size_t> g_allocation_sizes;
 
 
 
@@ -344,7 +354,21 @@ namespace memlib
         if (prot_has(p, prot::x)) mp |= PROT_EXEC;
 
         void* out = ::mmap(nullptr, size, mp, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        return (out == MAP_FAILED) ? nullptr : out;
+        if (out == MAP_FAILED)
+            return nullptr;
+
+        try
+        {
+            const std::lock_guard lock(g_allocation_mutex);
+            g_allocation_sizes[reinterpret_cast<uintptr_t>(out)] = size;
+        }
+        catch (const std::exception&)
+        {
+            // Without a recorded size free() could not release it, so give it back now.
+            ::munmap(out, size);
+            return nullptr;
+        }
+        return out;
     }
 
 
@@ -354,9 +378,16 @@ namespace memlib
         if (!p)
             return true;
 
-        auto r = query(p);
-        if (!r || r->start != reinterpret_cast<uintptr_t>(p)) return false;
-        const auto size = static_cast<size_t>(r->end - r->start);
+        size_t size = 0;
+        {
+            const std::lock_guard lock(g_allocation_mutex);
+            const auto found = g_allocation_sizes.find(reinterpret_cast<uintptr_t>(p));
+            if (found == g_allocation_sizes.end())
+                return false;
+
+            size = found->second;
+            g_allocation_sizes.erase(found);
+        }
 
         return ::munmap(p, size) == 0;
     }
