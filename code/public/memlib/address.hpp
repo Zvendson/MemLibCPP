@@ -27,7 +27,7 @@ namespace memlib
         constexpr address() noexcept = default;
 
         /** @brief Constructs a null address from nullptr. */
-        constexpr address(nullptr_t) noexcept : m_value(0) {}
+        constexpr address(std::nullptr_t) noexcept : m_value(0) {}
 
         /**
          * @brief Constructs an address from an integer value.

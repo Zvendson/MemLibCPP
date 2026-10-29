@@ -67,7 +67,7 @@ namespace memlib
         [[nodiscard]] inline uintptr_t destination_address() const noexcept { return m_hook.destination_address(); }
 
         /// @brief Get the trampoline allocation.
-        [[nodiscard]] inline const auto& trampoline() const noexcept { return m_hook.trampoline(); }
+        [[nodiscard]] inline auto trampoline() const noexcept { return m_hook.trampoline(); }
 
         /// @brief Tests if the hook is valid.
         explicit operator bool() const noexcept { return static_cast<bool>(m_hook); }
