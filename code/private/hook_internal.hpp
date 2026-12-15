@@ -38,7 +38,10 @@ namespace memlib::detail
 
     // No heap allocation, CRT locks, or logging after peer threads are stopped.
     std::expected<void, hook_error> patch_code(const patch_view& patch);
-    uint8_t* allocate_trampoline(uintptr_t target, size_t& size) noexcept;
+    // Allocates one page for a trampoline as close to `target` as there is free memory, with the whole page
+    // inside [lowest, highest): there every rel32 the trampoline holds still reaches its target. 32-bit
+    // builds ignore the range, since rel32 reaches the whole address space there. Sets `size`.
+    uint8_t* allocate_trampoline(uintptr_t target, uintptr_t lowest, uintptr_t highest, size_t& size) noexcept;
     void release_trampoline(uint8_t* address, size_t size) noexcept;
     bool seal_trampoline(uint8_t* address, size_t size) noexcept;
     std::expected<void, hook_error> recover_protections(std::array<pending_protection, 2>& pending) noexcept;

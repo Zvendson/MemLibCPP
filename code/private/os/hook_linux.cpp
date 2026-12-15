@@ -16,7 +16,7 @@
 
 namespace memlib::detail
 {
-    uint8_t* allocate_trampoline(uintptr_t target, size_t& size) noexcept
+    uint8_t* allocate_trampoline(uintptr_t target, uintptr_t lowest, uintptr_t highest, size_t& size) noexcept
     {
         size = static_cast<size_t>(sysconf(_SC_PAGESIZE));
         if constexpr (sizeof(uintptr_t) == 4)
@@ -28,19 +28,25 @@ namespace memlib::detail
         {
             constexpr uintptr_t step = 0x10000;
             const auto base = target & ~(step - 1);
-            for (uintptr_t distance = step; distance < 0x40000000; distance += step)
+            const uintptr_t first = std::max<uintptr_t>(lowest, size);
+            if (highest < size) return nullptr;
+            const uintptr_t last = highest - size;
+            for (uintptr_t distance = step; distance <= INT32_MAX; distance += step)
             {
-                const uintptr_t candidates[] = {base > distance ? base - distance : 0, base + distance};
+                const bool below = base > distance && base - distance >= first;
+                const bool above = base + distance <= last;
+                if (!below && !above) break;
+                const uintptr_t candidates[] = {below ? base - distance : 0, above ? base + distance : 0};
                 for (const auto candidate : candidates)
                 {
-                    if (candidate < size) continue;
+                    if (!candidate) continue;
                     // A hint cannot replace existing mappings, even on old kernels.
                     auto* result = mmap(reinterpret_cast<void*>(candidate), size, PROT_READ | PROT_WRITE,
                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
                     if (result == MAP_FAILED) continue;
+                    // The kernel puts a hint it cannot use somewhere else, maybe out of reach.
                     const auto actual = reinterpret_cast<uintptr_t>(result);
-                    const auto delta = actual > target ? actual - target : target - actual;
-                    if (delta < 0x40000000) return static_cast<uint8_t*>(result);
+                    if (actual >= first && actual <= last) return static_cast<uint8_t*>(result);
                     munmap(result, size);
                 }
             }

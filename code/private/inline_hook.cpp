@@ -242,6 +242,15 @@ namespace
         return true;
     }
 
+    // Narrows [lowest, highest) to the addresses within rel32 reach of `point`. The margin covers the few
+    // bytes between where a displacement counts from and the instruction it belongs to.
+    void keep_in_reach(uintptr_t point, uintptr_t& lowest, uintptr_t& highest)
+    {
+        constexpr uintptr_t reach = INT32_MAX - 64;
+        lowest = std::max(lowest, point > reach ? point - reach : 0);
+        highest = std::min(highest, point < UINTPTR_MAX - reach ? point + reach : UINTPTR_MAX);
+    }
+
     void put32(uint8_t* output, int32_t value) { std::memcpy(output, &value, 4); }
     bool jump(uint8_t* output, uintptr_t destination, bool call = false)
     {
@@ -385,7 +394,20 @@ namespace
                 return std::unexpected(hook_error{UnsupportedInstruction, start + item.source_offset});
         }
 
-        state.trampoline.data = memlib::detail::allocate_trampoline(start, state.trampoline.length);
+        // The jump back, the patch's jump into the relay and every copied RIP-relative operand are rel32 and
+        // must reach from wherever the trampoline goes. Another hook's "jmp [rip+X]" (UE4SS's PolyHook2) can
+        // keep its address almost 2 GB away, beyond reach of the nearest free page on the other side.
+        // Relative branches need no reach: they fall back to absolute jumps.
+        uintptr_t lowest = 0, highest = UINTPTR_MAX;
+        if constexpr (x64)
+        {
+            keep_in_reach(start, lowest, highest);
+            keep_in_reach(start + stolen, lowest, highest);
+            for (size_t i = 0; i < state.boundary_count; ++i)
+                if (instructions[i].rip_relative) keep_in_reach(instructions[i].memory_target, lowest, highest);
+            if (lowest >= highest) return std::unexpected(hook_error{RelocationOutOfRange, start});
+        }
+        state.trampoline.data = memlib::detail::allocate_trampoline(start, lowest, highest, state.trampoline.length);
         if (!state.trampoline) return std::unexpected(hook_error{AllocationFailed, start});
         auto* code = state.trampoline.data;
         std::memset(code, 0x90, state.trampoline.length);

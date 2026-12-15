@@ -20,6 +20,11 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#else
+#include <sys/mman.h>
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
 #endif
 
 namespace
@@ -27,6 +32,79 @@ namespace
     extern "C" int detour_value() { return 99; }
 
     using test_function = int (*)();
+
+#if defined(_M_X64) || defined(__x86_64__)
+    // Memory at fixed addresses, for tests that need a known layout around a hook. Releases every piece it
+    // took; a trampoline MemLib put into a gap between them stays an allocation of its own.
+    class placed_memory
+    {
+    public:
+        placed_memory() = default;
+        placed_memory(const placed_memory&) = delete;
+        placed_memory& operator=(const placed_memory&) = delete;
+        ~placed_memory()
+        {
+            for (std::size_t i = 0; i < m_count; ++i) unmap(m_pieces[i].address, m_pieces[i].size);
+        }
+
+        // Returns the start of a free range of `size` bytes, or 0 when there is none.
+        static std::uintptr_t find_free(std::size_t size)
+        {
+#if defined(_WIN32)
+            void* range = VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS);
+            if (!range) return 0;
+#else
+            void* range = mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            if (range == MAP_FAILED) return 0;
+#endif
+            unmap(range, size);
+            return reinterpret_cast<std::uintptr_t>(range);
+        }
+
+        // Takes [address, address + size): readable, writable and executable when `usable`, otherwise only
+        // reserved, so that nothing else is placed there. Returns false when the range is not free.
+        bool take(std::uintptr_t address, std::size_t size, bool usable)
+        {
+            if (m_count == m_pieces.size()) return false;
+            auto* wanted = reinterpret_cast<void*>(address);
+#if defined(_WIN32)
+            void* result = VirtualAlloc(wanted, size, usable ? MEM_RESERVE | MEM_COMMIT : MEM_RESERVE,
+                usable ? PAGE_EXECUTE_READWRITE : PAGE_NOACCESS);
+            if (!result) return false;
+#else
+            void* result = mmap(wanted, size, usable ? PROT_READ | PROT_WRITE | PROT_EXEC : PROT_NONE,
+                MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+            if (result == MAP_FAILED) return false;
+#endif
+            if (result != wanted)
+            {
+                unmap(result, size);
+                return false;
+            }
+            m_pieces[m_count++] = {result, size};
+            return true;
+        }
+
+    private:
+        struct piece
+        {
+            void* address{};
+            std::size_t size{};
+        };
+
+        static void unmap(void* address, [[maybe_unused]] std::size_t size)
+        {
+#if defined(_WIN32)
+            VirtualFree(address, 0, MEM_RELEASE);
+#else
+            munmap(address, size);
+#endif
+        }
+
+        std::array<piece, 8> m_pieces{};
+        std::size_t m_count{};
+    };
+#endif
 
     class HookFixture : public ::testing::Test
     {
@@ -147,6 +225,60 @@ namespace
         ASSERT_EQ(memlib_inline_hook_disable(hook), MEMLIB_HOOK_OK);
         EXPECT_EQ(function(), 11);
     }
+
+#if defined(_M_X64) || defined(__x86_64__)
+    // UE4SS's detour (PolyHook2) writes "jmp [rip+X]" over a function and keeps the jump's address up to
+    // 2 GB away. MemLib took the nearest free page for the trampoline even when the copied jump could not
+    // reach that address from there, so a hook on top of UE4SS's failed (PalDefender on UGameEngine::Tick).
+    TEST(MemLibInlineHook, PlacesTheTrampolineWhereACopiedRipRelativeOperandStillReaches)
+    {
+        constexpr std::uintptr_t granularity = 0x10000;
+        // From the function to the jump's address: just under the 2 GB a 32-bit displacement reaches.
+        constexpr std::uintptr_t holder_distance = 0x7FFF0000;
+        constexpr std::uintptr_t blocked_below_code = 0x1000000;
+        const auto start = placed_memory::find_free(holder_distance + 2 * granularity);
+        ASSERT_NE(start, 0u);
+
+        // holder | reserved | free page in reach | reserved | code | free page nearer the code but out of reach
+        const std::uintptr_t holder = start;
+        const std::uintptr_t code = start + holder_distance;
+        const std::uintptr_t page_in_reach = code - blocked_below_code - granularity;
+        placed_memory layout;
+        ASSERT_TRUE(layout.take(holder, granularity, true));
+        ASSERT_TRUE(layout.take(holder + granularity, page_in_reach - holder - granularity, false));
+        ASSERT_TRUE(layout.take(code - blocked_below_code, blocked_below_code, false));
+        ASSERT_TRUE(layout.take(code, granularity, true));
+
+        // jmp [rip+X] through the holder to "mov eax, 7; ret" at code + 16.
+        auto* bytes = reinterpret_cast<std::uint8_t*>(code);
+        const auto displacement = static_cast<std::int32_t>(static_cast<std::int64_t>(holder) - static_cast<std::int64_t>(code + 6));
+        const std::uint8_t jump[] = {0xFF, 0x25};
+        const std::uint8_t return_seven[] = {0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3};
+        const std::uintptr_t jump_target = code + 16;
+        std::memcpy(bytes, jump, sizeof(jump));
+        std::memcpy(bytes + 2, &displacement, sizeof(displacement));
+        std::memset(bytes + 6, 0xCC, 10);
+        std::memcpy(bytes + 16, return_seven, sizeof(return_seven));
+        std::memcpy(reinterpret_cast<void*>(holder), &jump_target, sizeof(jump_target));
+        memlib::flush_icache(bytes, 32);
+
+        const auto function = reinterpret_cast<test_function>(code);
+        ASSERT_EQ(function(), 7);
+
+        memlib_inline_hook* created = nullptr;
+        ASSERT_EQ(memlib_inline_hook_create(bytes, reinterpret_cast<void*>(&detour_value), MEMLIB_HOOK_START_DISABLED, &created), MEMLIB_HOOK_OK);
+        const std::unique_ptr<memlib_inline_hook, decltype(&memlib_inline_hook_reset)> hook(created, &memlib_inline_hook_reset);
+        memlib_hook_allocation trampoline{};
+        ASSERT_EQ(memlib_inline_hook_trampoline(hook.get(), &trampoline), MEMLIB_HOOK_OK);
+        EXPECT_LT(reinterpret_cast<std::uintptr_t>(trampoline.address), code);
+        EXPECT_EQ(reinterpret_cast<test_function>(trampoline.address)(), 7);
+
+        ASSERT_EQ(memlib_inline_hook_enable(hook.get()), MEMLIB_HOOK_OK);
+        EXPECT_EQ(function(), 99);
+        ASSERT_EQ(memlib_inline_hook_disable(hook.get()), MEMLIB_HOOK_OK);
+        EXPECT_EQ(function(), 7);
+    }
+#endif
 
     TEST_F(HookFixture, SupportsAnArbitraryFunctionEntryOffset)
     {

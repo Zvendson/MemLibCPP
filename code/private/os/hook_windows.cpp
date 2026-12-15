@@ -13,7 +13,7 @@
 
 namespace memlib::detail
 {
-    uint8_t* allocate_trampoline(uintptr_t target, size_t& size) noexcept
+    uint8_t* allocate_trampoline(uintptr_t target, uintptr_t lowest, uintptr_t highest, size_t& size) noexcept
     {
         SYSTEM_INFO info;
         GetSystemInfo(&info);
@@ -26,13 +26,19 @@ namespace memlib::detail
         {
             const uintptr_t step = info.dwAllocationGranularity;
             const uintptr_t base = target & ~(step - 1);
-            for (uintptr_t distance = step; distance < 0x40000000; distance += step)
+            const uintptr_t first = std::max(lowest, reinterpret_cast<uintptr_t>(info.lpMinimumApplicationAddress));
+            // lpMaximumApplicationAddress is the last usable byte; `end` is the first byte past the range.
+            const uintptr_t end = std::min(highest, reinterpret_cast<uintptr_t>(info.lpMaximumApplicationAddress) + 1);
+            if (end < size) return nullptr;
+            for (uintptr_t distance = step; distance <= INT32_MAX; distance += step)
             {
-                const uintptr_t candidates[] = {base >= distance ? base - distance : 0, base + distance};
+                const bool below = base >= distance && base - distance >= first;
+                const bool above = base + distance <= end - size;
+                if (!below && !above) break;
+                const uintptr_t candidates[] = {below ? base - distance : 0, above ? base + distance : 0};
                 for (const auto candidate : candidates)
                 {
-                    if (candidate < reinterpret_cast<uintptr_t>(info.lpMinimumApplicationAddress) ||
-                        candidate > reinterpret_cast<uintptr_t>(info.lpMaximumApplicationAddress) - size) continue;
+                    if (!candidate) continue;
                     MEMORY_BASIC_INFORMATION region;
                     if (!VirtualQuery(reinterpret_cast<void*>(candidate), &region, sizeof(region)) || region.State != MEM_FREE) continue;
                     if (auto* result = VirtualAlloc(reinterpret_cast<void*>(candidate), size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE))
