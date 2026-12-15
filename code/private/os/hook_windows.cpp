@@ -133,7 +133,16 @@ namespace memlib::detail
                             GetCurrentProcess(), &owned, 0, FALSE, DUPLICATE_SAME_ACCESS))
                         { CloseHandle(cursor); return false; }
                         if (SuspendThread(owned) == DWORD(-1))
-                        { CloseHandle(owned); CloseHandle(cursor); return false; }
+                        {
+                            // A thread that has exited stays listed while a handle to it is open, and cannot be
+                            // suspended. It runs no more code, so it needs neither freezing nor moving.
+                            DWORD exit_code = 0;
+                            const bool exited = GetExitCodeThread(owned, &exit_code) && exit_code != STILL_ACTIVE;
+                            CloseHandle(owned);
+                            if (exited) continue;
+                            CloseHandle(cursor);
+                            return false;
+                        }
                         auto& record = records[count++];
                         record.handle = owned;
                         record.id = id;

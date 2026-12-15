@@ -10,6 +10,17 @@
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <memory>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
 
 namespace
 {
@@ -83,6 +94,25 @@ namespace
         ASSERT_EQ(memlib_inline_hook_disable(hook), MEMLIB_HOOK_OK);
         EXPECT_EQ(function(), 7);
     }
+
+#if defined(_WIN32)
+    TEST_F(HookFixture, EnablesWhileAThreadThatHasExitedIsStillOpen)
+    {
+        // Windows keeps listing a thread that has exited while a handle to it is open, and refuses to suspend it.
+        const std::unique_ptr<void, decltype(&CloseHandle)> exited(
+            CreateThread(nullptr, 0, [](LPVOID) -> DWORD { return 0; }, nullptr, 0, nullptr), &CloseHandle);
+        ASSERT_NE(exited.get(), nullptr);
+        ASSERT_EQ(WaitForSingleObject(exited.get(), 5000), WAIT_OBJECT_0);
+
+        write_code({0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3});
+        const auto function = reinterpret_cast<test_function>(memory);
+        ASSERT_EQ(memlib_inline_hook_create(memory, reinterpret_cast<void*>(&detour_value), MEMLIB_HOOK_START_DISABLED, &hook), MEMLIB_HOOK_OK);
+        ASSERT_EQ(memlib_inline_hook_enable(hook), MEMLIB_HOOK_OK);
+        EXPECT_EQ(function(), 99);
+        ASSERT_EQ(memlib_inline_hook_disable(hook), MEMLIB_HOOK_OK);
+        EXPECT_EQ(function(), 7);
+    }
+#endif
 
     TEST_F(HookFixture, StartsEnabledByDefault)
     {
